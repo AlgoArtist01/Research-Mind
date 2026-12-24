@@ -1,0 +1,119 @@
+% =====================================================================================
+%  Evaluation section with measured numbers filled in (live run, November 2026).
+%  Preamble needs:  \usepackage{graphicx,booktabs}   and   \graphicspath{{eval/figures/}}
+%  Figures used (from eval/figures/): fig_dedup, fig_dedup_threshold, fig_extraction_variants,
+%  fig_extraction_mode, fig_verifier, fig_summary, fig_gap_stability, fig_gap_simsweep,
+%  fig_gap_validity, fig_gap_validity_median, fig_system
+% =====================================================================================
+\section{Evaluation}
+\label{sec:eval}
+
+We evaluate ResearchMind on live data and ask six questions.
+\textbf{Q1:} do multi-source retrieval and deduplication behave correctly on real results?
+\textbf{Q2:} how accurate is structured extraction, and does the prompt's licence to infer produce unsupported values?
+\textbf{Q3:} does the grounding verifier tell a user which values to trust?
+\textbf{Q4:} are the generated summaries faithful to their sources?
+\textbf{Q5:} are the flagged research gaps stable, and do they predict later attention?
+\textbf{Q6:} what does a run cost?
+
+\subsection{Protocol}
+\label{sec:protocol}
+\textbf{Setup.} All experiments query arXiv and Semantic Scholar over the network, download PDFs, and call Gemini 3.6 Flash (temperature 0, thinking level \emph{minimal} for all generation). We ran the full pipeline on six topics: retrieval-augmented generation for question answering; graph neural networks for molecular property prediction; federated learning communication efficiency; vision transformers for medical image segmentation; diffusion models for image generation; and reinforcement learning from human feedback. Publication years were restricted to 2018--2025. The runs produced 497 papers (74--94 per topic). We wrapped the LLM client to log every call; a call counts as a \emph{silent fallback} if the client was configured for the API but returned its built-in mock answer. No silent fallback occurred in the collection or extraction runs.
+
+\textbf{Defect fixed before measurement.} Our earlier offline tests found no citation edge on real data. The cause was that the Semantic Scholar request asked for the papers that cite a paper, whereas the graph expects the papers it cites, and identifiers were matched only in one form. We now request reference lists and resolve references to corpus papers by DOI, arXiv identifier or Semantic Scholar identifier. The six corpora then contain 255 citation edges (10--85 per topic).
+
+\textbf{Judging and human validation.} Extraction and summary quality were scored by an LLM judge (the same model family as the generator) that sees only the text the pipeline itself saw. The extraction judge labels every field value \emph{correct}, \emph{partial}, \emph{unsupported} (specifics absent from the source, including inferences from outside knowledge) or \emph{abstain}; it judges the outputs of all systems for one paper in a single call, in shuffled anonymous order. One author labelled 100 randomly drawn field values with the system hidden. Judge and human agree on 63\% of these values (Cohen's $\kappa=0.50$, moderate). Absolute percentages below should therefore be read as estimates; the ordering of systems is far larger than we expect this bias to explain, but we cannot quantify the bias with only about 25 human labels per system. Deduplication was scored against a human audit and needs no judge. Intervals are 95\% percentile bootstrap intervals that resample papers (or topics for the gap experiments), because the fields of one paper are not independent.
+
+\subsection{Q1: Retrieval and Deduplication}
+\label{sec:e-dedup}
+\begin{figure*}[!t]\centering\includegraphics[width=\textwidth]{fig_dedup.pdf}
+\caption{Live retrieval. (a) Raw records per source and unique papers after deduplication, per topic. (b) Unique-to-raw ratio when only some deduplication tiers are enabled (mean over topics). For graph neural networks and RLHF the separately logged raw lists were incomplete (the pipeline retained 77 and 87 papers, our reconstruction 53 and 75), so (a) understates their unique counts.}\label{fig:dedup}\end{figure*}
+The two sources overlap very little: only five cross-source merges occurred in about 570 raw records (Fig.~\ref{fig:dedup}a), so the identifier tiers rarely fire across sources. Most duplicates are repeats of the same paper returned for different sub-queries. Over the four topics whose logs are complete, deduplication keeps 80\% of the raw records (333 of 416); on these topics our re-implementation reproduces the pipeline's corpus size exactly.
+
+\begin{figure}[!t]\centering\includegraphics[width=\columnwidth]{fig_dedup_threshold.pdf}
+\caption{Audited pair-level precision and recall versus the title-similarity threshold; bars show false merges made by the title tier.}\label{fig:dedupthr}\end{figure}
+We audited every non-identifier pair with title Jaccard $\ge0.5$ (83 pairs, 57 distinct title pairs). Only 5 of the 83 were the same paper; the other 78 are different papers with similar titles (surveys on neighbouring topics, a method and a variant of it, a paper and its correction notice). Fig.~\ref{fig:dedupthr} shows the consequence. At the deployed threshold $\tau_J=0.8$ pair-level precision is 98.7\% and recall 97.5\%, but the title tier itself made 3 merges, of which 2 were false. A threshold of 0.9 still makes one false merge in two, and at 0.5 the tier would make 78 false merges out of 83. The identifier tiers do almost all the useful work; the title tier recovers at most a handful of duplicates and costs about as many wrong merges. This revises our earlier offline finding that 0.8 produced no false merge.
+
+\subsection{Q2: Structured Extraction}
+\label{sec:e-extract}
+\textbf{Design.} We sampled 60 papers (30 with a downloadable PDF, 30 abstract-only) and ran four systems on each, giving 960 field values: the \emph{shipped} pipeline; a \emph{strict} variant that forbids inference and requires ``Not available'' when the text is silent (an ablation of the shipped prompt's instruction to infer a field if it is not explicit); the regex \emph{heuristic} that the pipeline uses when the LLM fails; and the \emph{mock} client run through the same code, which is what an offline evaluation would measure.
+
+\begin{table}[!t]\caption{Extraction by field (\%, correct\,/\,unsupported) and overall coverage; judge labels, 60 papers.}\label{tab:ext}
+\centering\footnotesize\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lccccc@{}}\toprule
+System & Method & Dataset & Metric & Limit. & Coverage\\\midrule
+Shipped & 100/0 & 57/32 & 62/27 & 23/67 & 99\\
+Strict & 95/0 & 37/2 & 35/0 & 17/5 & 50\\
+Heuristic & 0/25 & 0/70 & 2/50 & 2/95 & 100\\
+Mock & 28/33 & 10/55 & 3/45 & 5/78 & 100\\\bottomrule
+\end{tabular}\end{table}
+\begin{figure*}[!t]\centering\includegraphics[width=\textwidth]{fig_extraction_variants.pdf}
+\caption{Field-level extraction quality by system (95\% bootstrap intervals over papers).}\label{fig:extvar}\end{figure*}
+\textbf{Results.} Overall (Table~\ref{tab:ext}, Fig.~\ref{fig:extvar}) the shipped pipeline answers 99.2\% of fields, 60.4\% of all values are correct (95\% CI 55--66) and 31.2\% are unsupported (27--36). The strict variant almost never invents content (1.7\% unsupported, CI 0--3) but answers only half the fields (46\% correct); among the values it does give, 91.7\% are correct, against 60.9\% for the shipped pipeline. The trade-off is thus coverage against trustworthiness. The weak field is the limitation: the shipped pipeline is correct on 23\% and unsupported on 67\%, which is consistent with a prompt that asks it to infer a limitation when none is stated; the strict variant answers only 22\% of limitations but is rarely wrong when it does. Method extraction is near ceiling for both systems, although the judge may be lenient on this field. The fallback heuristic is correct on 0.8\% of values and unsupported on 60\%, so an LLM failure degrades results sharply. The mock client reaches 11.7\% correct and 52.9\% unsupported: offline numbers describe neither the real system nor a usable one.
+
+\begin{figure}[!t]\centering\includegraphics[width=\columnwidth]{fig_extraction_mode.pdf}
+\caption{Full-text versus abstract-only extraction for the shipped and strict systems.}\label{fig:extmode}\end{figure}
+\textbf{Full text versus abstract.} For the shipped pipeline, full-text input is clearly better (Fig.~\ref{fig:extmode}): 69.2\% correct (CI 62--77) and 20.8\% unsupported (15--28), against 51.7\% (43--59) and 41.7\% (35--48) from the abstract alone. For the strict variant the gain is modest and the intervals overlap (correct 50.8\% versus 40.8\%; coverage 55\% versus 45\%). With only an abstract, the shipped pipeline is wrong on four in ten values.
+
+\subsection{Q3: Does the Verification Badge Mean Anything?}
+\label{sec:e-verifier}
+\begin{figure}[!t]\centering\includegraphics[width=\columnwidth]{fig_verifier.pdf}
+\caption{(a) Share of unsupported values by verifier status. (b) The verifier as an error detector.}\label{fig:verifier}\end{figure}
+For the shipped pipeline, 29.3\% of the 208 values marked \emph{verified} are unsupported, against 31.5\% of all values (Fig.~\ref{fig:verifier}): the badge is essentially uninformative. Values marked \emph{unverified} are unsupported 51.9\% of the time (27 values), so that flag carries some signal, but it catches only 18.7\% of the unsupported values (precision 46.7\%). For the strict variant the badge is trivially right because errors are rare (2.8\% of verified values unsupported). The verifier works best on the mock output (43.1\% unsupported when verified, 71.9\% when unverified), where errors are most gross. The abstract-only rule checks keyword presence rather than meaning, so these results are expected; they show that a ``verified'' label should not be presented as a guarantee.
+
+\subsection{Q4: Summary Faithfulness}
+\label{sec:e-summary}
+\begin{figure}[!t]\centering\includegraphics[width=\columnwidth]{fig_summary.pdf}
+\caption{Sentence-level faithfulness, by attribution tag and by upstream extraction status.}\label{fig:summary}\end{figure}
+We judged 171 sentences from 57 summaries (three of 60 judge outputs were unusable) against the same text the pipeline saw. 79.5\% of sentences are supported (95\% CI 73.7--85.4) and 50.9\% of summaries are fully faithful, so about half contain at least one unsupported claim. Every sentence carries a source tag and 92.4\% of tags name the right kind of information. Full-text summaries score 81.5\% (74.8--88.1, 135 sentences) and abstract-only summaries 72.2\% (58.3--87.6, 36 sentences); the intervals overlap, so we make no claim of a difference. Faithfulness does not vary with upstream verification status (verified 79.4\%, unverified 78.3\%; Fig.~\ref{fig:summary}b), consistent with the weak badge in Section~\ref{sec:e-verifier}. This judge was not validated against human labels and shares a model family with the generator.
+
+\subsection{Q5: Research-Gap Detection on Real Corpora}
+\label{sec:e-gap}
+\textbf{Graph inputs.} The corpora have 10--85 citation edges (median 30) and 297--1\,538 similarity edges (median 930) per topic. At the shipped similarity cutoff of 0.6, 10--36\% of all paper pairs are linked (mean 26.6\%): narrow single-field corpora are densely similar.
+
+\begin{figure*}[!t]\centering\includegraphics[width=\textwidth]{fig_gap_stability.pdf}
+\caption{(a) Probability that each cluster is flagged across 50 seeds of the permutation null. (b) Mean number of clusters flagged as the null percentile varies.}\label{fig:gapstab}\end{figure*}
+\textbf{Stability and sensitivity.} The shipped null is unseeded, so we re-ran it with 50 seeds. With the shipped rule the detector flags no cluster in any seed for five of six topics; only the graph-neural-network topic is flagged, in every seed, with mean pairwise Jaccard 0.82 between flagged sets across seeds (Fig.~\ref{fig:gapstab}). The high stability elsewhere is therefore a stable absence of flags. Raising the similarity cutoff changes this (Fig.~\ref{fig:gapsim}): the graph density falls from 26.6\% (cutoff 0.6) to 6.3\%, 1.8\% and 0.3\% (0.7, 0.75, 0.8), and the mean number of flagged clusters per topic rises from 0.23 to 1.33, 2.33 and 2.67. The shipped cutoff is too permissive for corpora of this kind: nearly everything resembles everything, so no cluster looks isolated.
+\begin{figure*}[!t]\centering\includegraphics[width=\textwidth]{fig_gap_simsweep.pdf}
+\caption{Sensitivity to the similarity cutoff $\tau_s$ (shipped: 0.6). (a) Share of paper pairs connected. (b) Mean clusters flagged per topic. (c) AUC on the temporal hold-out (11 clusters).}\label{fig:gapsim}\end{figure*}
+
+\textbf{Predictive validity.} We computed scores from papers published up to 2022 only and compared them with the later attention of the same clusters. Clusters with fewer than three early papers cannot be scored; our corpora lean towards recent work, which leaves 11 clusters. As a sensitivity analysis, added after seeing these first results, we also split each topic at its own median publication year (27 clusters). A gap should predict low later attention, so we report the AUC of each score for identifying clusters in the lower half of later attention (0.5 is chance), for three outcomes: the number of later papers (confounded with cluster size), the share of a cluster's papers that are later papers, and later citations per year. Table~\ref{tab:gapval} and Figs.~\ref{fig:gapval}--\ref{fig:gapvalmed} show the result. The detector's AUC ranges from 0.35 to 0.73 across settings, and every interval (e.g.\ 0.73, CI 0.50--0.92 for the share outcome with the fixed cutoff; 0.47, CI 0.21--0.70 for the median split) includes 0.5 or touches it. No baseline is consistently better: the smallest-cluster baseline wins on the size-confounded count outcome with the fixed cutoff (0.75) and not elsewhere. With six topics and 11--27 clusters the test has little power. We therefore regard it as \emph{inconclusive}: it neither supports nor refutes the claim that flagged clusters receive less later attention, and we treat flagged gaps as leads for a reader to examine.
+\begin{table}[!t]\caption{Hold-out AUC for identifying low-later-attention clusters (0.5 = chance). Cnt: later papers; Shr: share of later papers; Cit: later citations per year.}\label{tab:gapval}
+\centering\footnotesize\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lcccccc@{}}\toprule
+ & \multicolumn{3}{c}{Fixed cutoff 2022 (11)} & \multicolumn{3}{c}{Median split (27)}\\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}
+Score & Cnt & Shr & Cit & Cnt & Shr & Cit\\\midrule
+Detector & .39 & .73 & .73 & .47 & .47 & .35\\
+Pace only & .57 & .68 & .68 & .47 & .59 & .38\\
+Isolation only & .45 & .54 & .54 & .59 & .49 & .55\\
+Smallest cluster & .75 & .30 & .30 & .58 & .53 & .50\\\bottomrule
+\end{tabular}\end{table}
+\begin{figure*}[!t]\centering\includegraphics[width=\textwidth]{fig_gap_validity.pdf}
+\caption{Temporal hold-out with the fixed 2022 cutoff: AUC of each score for three outcomes. Dashed line is chance.}\label{fig:gapval}\end{figure*}
+\begin{figure*}[!t]\centering\includegraphics[width=\textwidth]{fig_gap_validity_median.pdf}
+\caption{As Fig.~\ref{fig:gapval}, splitting each topic at its median publication year.}\label{fig:gapvalmed}\end{figure*}
+
+\subsection{Q6: Cost, Latency and Robustness}
+\label{sec:e-system}
+\begin{figure*}[!t]\centering\includegraphics[width=\textwidth]{fig_system.pdf}
+\caption{(a) Wall-clock time by agent for the five topics not served from the response cache. (b) Total time versus corpus size. (c) Share of LLM calls answered by the mock fallback (zero for every topic).}\label{fig:system}\end{figure*}
+A topic took 2.8--4.7 minutes (mean 3.7) and about 186 LLM calls (165--208). Collection cost on average 277\,k input and 36\,k output tokens per topic, about \$0.34 at \$0.75 and \$3.75 per million input and output tokens; the complete evaluation, including all judging, used 1\,360 calls, 2.10\,M input and 0.30\,M output tokens, \$2.70. The cost depends on the thinking setting: in a probe, default thinking spent 593 reasoning tokens on a 62-token answer, whereas minimal thinking spent none, so we ran generation at minimal thinking. The client was throttled to at most two calls per second, which inflates wall-clock time, and with five timed topics we do not fit a scaling law.
+
+\subsection{Controlled Component Tests (Offline)}
+\label{sec:controlled}
+Before the live runs, we tested deterministic components on a cached snapshot and on synthetic inputs; these remain valid as stress tests. On the title tier, perturbed titles were recovered at $\tau_J=0.8$ with recall 100\% for case and punctuation changes, 98.8\% for one inserted word, 97.6\% for one dropped word, 55.6\% for two words, 13.9\% for three and 0\% when a subtitle was removed. The grounding verifier accepted 91.7\% of true short quotes at 5\% character noise and 83.3\% at 10\%, and verified none of 60 fabricated quotes (maximum score 0.58); however, for quotes of 200 characters or more the default matcher verified only 7.1\% at 5\% noise, versus 92.9\% with the matcher's automatic junk heuristic disabled. On synthetic corpora the gap detector flagged a random cluster at the nominal 10.1\% rate, but because $K=4$ clusters are tested, at least one cluster was flagged in 39.2\% of null runs, and a citation deficit alone raised the flag probability only from 11.7\% to about 25\%, whereas raising cross-cluster similarity from 0.06 to 0.15 raised it from 24.7\% to 98.0\%.
+
+\subsection{Threats to Validity}
+\label{sec:threats}
+(i) The scale is modest: six topics and 60 extraction papers give wide intervals, and the gap experiments cover only six topics. (ii) The LLM judge shares a model family with the generator and agrees only moderately with human labels ($\kappa=0.50$); the human sample (100 values) is too small for system-level human estimates, so absolute extraction percentages are estimates. The summary judge was not validated against humans. (iii) One person produced the human labels, so inter-annotator agreement is unknown. (iv) The retrieved corpora are relevance-ranked samples that lean towards recent work, which limits the hold-out test; later-attention outcomes are proxies computed on this sample, and clusters come from one LLM clustering of the whole corpus. Our median-split analysis was added after seeing the first results. (v) Citation edges come only from papers with Semantic Scholar reference lists, so papers found only on arXiv contribute none. (vi) Full-text extraction sees 12\,000 characters (the first four and last two pages). (vii) Model behaviour changes over time, so results are dated November 2026. (viii) The separately logged raw lists for two topics were incomplete, which affects only the unique-to-raw ratio in Fig.~\ref{fig:dedup}.
+
+\subsection{Summary of Findings}
+\label{sec:e-summary-all}
+\begin{itemize}
+\item Deduplication is dominated by identifier matching; at the deployed threshold the title tier made two false merges out of three.
+\item The shipped extraction prompt answers almost every field but about 31\% of values are unsupported (67\% for limitations); a strict extract-only prompt cuts this to 2\% at the price of answering half the fields.
+\item The ``verified'' badge is nearly uninformative for the shipped prompt, and mock-mode numbers (11.7\% correct) are not a proxy for real performance.
+\item About 80\% of summary sentences are faithful, and about half of the summaries are fully faithful.
+\item On real corpora the gap detector flags almost nothing at the shipped similarity cutoff, and our hold-out test could not establish whether its flags predict lower later attention.
+\end{itemize}

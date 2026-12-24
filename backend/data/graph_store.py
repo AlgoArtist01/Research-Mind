@@ -1,4 +1,5 @@
 import logging
+import re
 import networkx as nx
 from typing import List, Dict, Any
 from backend.data.models import PaperMeta, resolve_paper_url_from_meta
@@ -28,6 +29,17 @@ class GraphStore:
         """
         G = nx.MultiDiGraph()
         paper_ids_set = {p.id for p in papers}
+
+        # Alias map: a reference can arrive as a DOI, an arXiv id or a Semantic Scholar id, while corpus
+        # papers are keyed by whichever id they had. Resolve every alias to the corpus paper id.
+        alias = {}
+        for p in papers:
+            alias[p.id] = p.id
+            alias["s2:" + p.id] = p.id
+            if p.doi:
+                alias["doi:" + p.doi.lower()] = p.id
+            if p.arxiv_id:
+                alias["arxiv:" + re.sub(r"v\d+$", "", p.arxiv_id.lower())] = p.id
         
         # 1. Add Paper nodes
         for p in papers:
@@ -58,11 +70,15 @@ class GraphStore:
                     G.add_edge(a1, a2, type="CO_AUTHORED_WITH")
                     G.add_edge(a2, a1, type="CO_AUTHORED_WITH")
                     
-            # Add CITES edges within the corpus
-            for cited_id in p.citations:
-                if cited_id in paper_ids_set:
-                    G.add_edge(p.id, cited_id, type="CITES", year_of_citation=p.year)
-                    
+            # Add CITES edges within the corpus (citing -> cited), one edge per cited corpus paper
+            targets = set()
+            for ref in p.citations:
+                t = alias.get(ref) or alias.get(str(ref).lower())
+                if t and t != p.id:
+                    targets.add(t)
+            for t in targets:
+                G.add_edge(p.id, t, type="CITES", year_of_citation=p.year)
+
         # 2. Add SIMILAR_TOPIC edges using ChromaDB embeddings
         try:
             vs = VectorStore()

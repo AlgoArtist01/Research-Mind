@@ -1,4 +1,5 @@
 import os
+import re
 import requests
 from typing import List, Dict, Any, Optional
 from backend.data.cache import get_cache_key, read_from_cache, write_to_cache, exponential_backoff
@@ -9,7 +10,21 @@ logger = logging.getLogger("researchmind.s2")
 # Fields to retrieve from Semantic Scholar API
 # Added openAccessPdf to get direct open-access PDF links
 # Added url to get the Semantic Scholar paper page URL
-S2_FIELDS = "title,authors,year,venue,abstract,externalIds,citationCount,citations,openAccessPdf,url"
+# NOTE: we request `references` (papers THIS paper cites), not `citations` (papers that cite it).
+# PaperMeta.citations is documented as "IDs of papers cited by this paper", and CITES edges point citing -> cited.
+S2_FIELDS = "title,authors,year,venue,abstract,externalIds,citationCount,references.paperId,references.externalIds,openAccessPdf,url"
+
+def _reference_aliases(ref):
+    """All identifiers a reference can be matched by: doi:<lowercase>, arxiv:<id without version>, s2:<paperId>."""
+    out = []
+    ext = ref.get("externalIds") or {}
+    if ext.get("DOI"):
+        out.append("doi:" + ext["DOI"].lower())
+    if ext.get("ArXiv"):
+        out.append("arxiv:" + re.sub(r"v\d+$", "", ext["ArXiv"].lower()))
+    if ref.get("paperId"):
+        out.append("s2:" + ref["paperId"])
+    return out
 
 @exponential_backoff(max_retries=5, base_delay=3.0)
 def _fetch_s2_raw(url: str, params: Dict[str, Any], headers: Dict[str, str]) -> Dict[str, Any]:
@@ -83,12 +98,10 @@ def search_semantic_scholar(
 
             authors = [author.get("name") for author in item.get("authors", []) if author.get("name")]
 
-            # Citations list (citations of this paper)
+            # References list: identifiers of the papers this paper cites (resolved to corpus papers in GraphStore)
             citations_list = []
-            for cit in item.get("citations", []):
-                cit_id = cit.get("paperId")
-                if cit_id:
-                    citations_list.append(cit_id)
+            for ref in (item.get("references") or []):
+                citations_list.extend(_reference_aliases(ref))
 
             # Prefer open-access PDF URL, then arXiv PDF, then None
             open_access = item.get("openAccessPdf") or {}

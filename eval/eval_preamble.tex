@@ -1,0 +1,12 @@
+% PREAMBLE for evaluation_section.tex.  Needs packages: graphicx, booktabs, xcolor.
+\usepackage{booktabs,xcolor}
+\usepackage{graphicx}\graphicspath{{eval/figures/}}
+\input{eval/results/macros.tex}
+\providecommand{\TODO}[1]{\textcolor{red}{[TODO: #1]}}
+% ---- fill these in by hand (they describe the run, not results) ----
+\newcommand{\GeminiModel}{gemini-3.6-flash}   % exact model id used, copied from claude_client.py
+\newcommand{\JudgeModel}{\TODO{judge model}}  % value of JUDGE_MODEL, or "the same model"
+\newcommand{\RunDate}{\TODO{dd Month 2026}}
+\newcommand{\NTopics}{10}
+
+\newcommand{\CutoffYear}{2022}   % must equal CUTOFF_YEAR in eval/config.py
